@@ -4,8 +4,6 @@ let selectedColumns = [];
 // AG GRID
 let gridApi = null;
 
-const API_URL = "http://localhost:5002";
-
 const columnsToSelect = [
     "REGDATE",
     "NUMBER",
@@ -78,7 +76,6 @@ function loadFile(file) {
         Papa.parse(e.target.result, {
             header: true,
             skipEmptyLines: true,
-            delimiter: "\t",
 
             complete: async function (results) {
                 dataCache = results.data;
@@ -205,52 +202,6 @@ function renderGrid() {
 
 function exportCSV() {
     gridApi.exportDataAsCsv();
-}
-
-// -------------------------
-// 7. SAVE CSV
-// -------------------------
-
-async function saveSnapshot() {
-
-    const selectedColumns = getSelectedColumns();
-
-    if (!selectedColumns.length) {
-        alert("Select at least one column");
-        return;
-    }
-
-    const rows = buildFilteredRows();
-
-    const payload = {
-        columns: selectedColumns,
-        rows
-    };
-
-    try {
-        const res = await fetch(`${API_URL}/api/imports/snapshot`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify(payload)
-        });
-
-        if (!res.ok) {
-            const text = await res.text();
-            console.error("Server error:", text);
-            return;
-        }
-
-        const data = await res.json();
-        console.log("Snapshot saved:", data);
-
-        alert("Snapshot saved successfully");
-
-    } catch (err) {
-        console.error(err);
-        alert("Failed to save snapshot");
-    }
 }
 
 function buildFilteredRows() {
