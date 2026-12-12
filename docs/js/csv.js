@@ -1,5 +1,6 @@
 let dataCache = [];
 let selectedColumns = [];
+let csvEmailText = "";
 
 // AG GRID
 let gridApi = null;
@@ -89,6 +90,7 @@ function loadFile(file) {
 
                 await renderColumnSelector(columns, selectedColumns);
                 renderGrid(); // 🚀 AUTO RENDER
+                initializeCsvEmailDraft(columns);
 
                 document.getElementById("loading").style.display = "none";
             }
@@ -218,4 +220,233 @@ function buildFilteredRows() {
 
         return filteredRow;
     });
+}
+
+function initializeCsvEmailDraft(columns) {
+    const section = document.getElementById("csvEmailSection");
+    if (!section) return;
+
+    const activityColumn = findCsvEmailColumn(columns, [
+        "ARTD1", "ACTIVITY", "ACTIVITY NAME", "EVENT"
+    ]);
+    const dateColumn = findCsvEmailColumn(columns, [
+        "REGDATE", "DATE", "ACTIVITY DATE", "EVENT DATE"
+    ]);
+    const preferredLineColumns = ["reg", "name1", "NUMBER"]
+        .map(name => findCsvEmailColumn(columns, [name]))
+        .filter(Boolean);
+
+    const lineColumns = preferredLineColumns.length
+        ? preferredLineColumns
+        : columns.filter(column => column !== activityColumn && column !== dateColumn);
+    const defaultLineColumns = lineColumns.length ? lineColumns : columns;
+
+    populateCsvEmailSelect("csvEmailActivityColumn", columns, activityColumn, "No activity column");
+    populateCsvEmailSelect("csvEmailDateColumn", columns, dateColumn, "No date column");
+    const rowTemplate = document.getElementById("csvEmailRowTemplate");
+    rowTemplate.value = defaultLineColumns.map(column => `{${column}}`).join(" - ");
+    rowTemplate.setSelectionRange(rowTemplate.value.length, rowTemplate.value.length);
+    document.getElementById("csvEmailDetails").open = false;
+    document.getElementById("csvEmailTextDetails").open = false;
+    renderCsvEmailColumnPicker(columns);
+    section.style.display = "block";
+    updateCsvEmailDraft();
+}
+
+function findCsvEmailColumn(columns, preferredNames) {
+    return columns.find(column =>
+        preferredNames.some(name => name.toLowerCase() === column.toLowerCase())
+    ) || "";
+}
+
+function populateCsvEmailSelect(id, columns, selectedColumn, emptyLabel) {
+    const select = document.getElementById(id);
+    select.replaceChildren();
+
+    const emptyOption = document.createElement("option");
+    emptyOption.value = "";
+    emptyOption.textContent = emptyLabel;
+    select.append(emptyOption);
+
+    columns.forEach(column => {
+        const option = document.createElement("option");
+        option.value = column;
+        option.textContent = column;
+        select.append(option);
+    });
+
+    select.value = selectedColumn;
+}
+
+function renderCsvEmailColumnPicker(columns) {
+    const columnList = document.getElementById("csvEmailColumnList");
+    columnList.replaceChildren();
+    document.getElementById("csvEmailColumnSearch").value = "";
+    document.getElementById("csvEmailFieldPicker").open = false;
+
+    columns.forEach(column => {
+        const fieldButton = document.createElement("button");
+        fieldButton.className = "btn btn-outline-secondary btn-sm csv-email-column-item";
+        fieldButton.type = "button";
+        fieldButton.textContent = `{${column}}`;
+        fieldButton.setAttribute("aria-label", `Add ${column} to activity line`);
+        fieldButton.addEventListener("click", () => insertCsvEmailColumnToken(column));
+        columnList.append(fieldButton);
+    });
+}
+
+function filterCsvEmailColumnOptions() {
+    const query = document.getElementById("csvEmailColumnSearch").value.toLowerCase();
+    document.querySelectorAll("#csvEmailColumnList .csv-email-column-item").forEach(button => {
+        button.style.display = button.textContent.toLowerCase().includes(query) ? "" : "none";
+    });
+}
+
+function insertCsvEmailColumnToken(column) {
+    const template = document.getElementById("csvEmailRowTemplate");
+    const start = template.selectionStart;
+    const end = template.selectionEnd;
+    const appending = start === end && end === template.value.length && template.value.trim();
+    template.setRangeText((appending ? " - " : "") + `{${column}}`, start, end, "end");
+    template.focus();
+    updateCsvEmailDraft();
+}
+
+function updateCsvEmailDraft() {
+    const template = document.getElementById("csvEmailRowTemplate");
+    const preview = document.getElementById("csvEmailPreview");
+    const textArea = document.getElementById("csvEmailText");
+    const copyButton = document.getElementById("csvEmailCopyButton");
+    if (!template || !preview || !textArea || !copyButton) return;
+
+    copyButton.disabled = !template.value.trim();
+
+    if (!template.value.trim()) {
+        csvEmailText = "Enter an activity line template to build the email.";
+        textArea.value = csvEmailText;
+        preview.innerHTML = renderCsvEmailPlainPreview(csvEmailText);
+        return;
+    }
+
+    const activityColumn = document.getElementById("csvEmailActivityColumn").value;
+    const dateColumn = document.getElementById("csvEmailDateColumn").value;
+    const dateGroups = new Map();
+
+    dataCache.forEach(row => {
+        const date = dateColumn
+            ? formatPartnerDate(row[dateColumn], "weekday")
+            : "DATE NOT SPECIFIED";
+        const activity = (activityColumn ? String(row[activityColumn] ?? "").trim() : "") ||
+            "Activity not specified";
+        const heading = activity + ":";
+        const line = template.value.replace(/\{([^{}]+)\}/g, (_, column) =>
+            Object.prototype.hasOwnProperty.call(row, column)
+                ? String(row[column] ?? "")
+                : `{${column}}`
+        );
+
+        if (!dateGroups.has(date)) dateGroups.set(date, new Map());
+        const activityGroups = dateGroups.get(date);
+        if (!activityGroups.has(heading)) activityGroups.set(heading, []);
+        activityGroups.get(heading).push(line);
+    });
+
+    const dateSections = Array.from(dateGroups, ([date, activityGroups]) => ({
+        date,
+        activities: Array.from(activityGroups, ([heading, lines]) => ({ heading, lines }))
+    }));
+    const changes = dateSections.map(({ date, activities }) =>
+        date + "\n\n" + activities.map(({ heading, lines }) =>
+            heading + "\n\n" + lines.map(line => "- " + line).join("\n")
+        ).join("\n\n")
+    );
+
+    csvEmailText = [
+        "Dear partners,",
+        "",
+        "Please note the following activities:",
+        "",
+        changes.length ? changes.join("\n\n") : "There are no activities to report.",
+        "",
+        "Thank you for reviewing the bookings accordingly.",
+        "",
+        "Best regards,",
+        "[Name]"
+    ].join("\n");
+    textArea.value = csvEmailText;
+    preview.innerHTML = renderCsvEmailPreview(dateSections);
+}
+
+function renderCsvEmailPreview(dateSections) {
+    const activitySections = dateSections.map(({ date, activities }) =>
+        '<div style="margin:0 0 12pt;"><p style="font-weight:700; margin:0 0 8pt;">' +
+        escapeCsvEmailHtml(date) +
+        "</p>" +
+        activities.map(({ heading, lines }) =>
+            '<div style="margin:0 0 12pt;"><p style="font-weight:600; margin:0 0 8pt;">' +
+            escapeCsvEmailHtml(heading) +
+            "</p>" +
+            '<ul style="margin:0; padding-left:20pt;">' +
+            lines.map(line =>
+                '<li style="padding:4pt 6pt; margin:0 0 4pt;">' +
+                escapeCsvEmailHtml(line) +
+                "</li>"
+            ).join("") +
+            "</ul></div>"
+        ).join("") +
+        "</div>"
+    ).join("");
+
+    return '<div style="font-family:\'Trebuchet MS\',Arial,sans-serif; font-size:11pt; color:#212529;">' +
+        '<p style="margin:0 0 11pt;">Dear partners,</p>' +
+        '<p style="margin:0 0 11pt;">Please note the following activities:</p>' +
+        (activitySections || '<p style="margin:0 0 11pt;">There are no activities to report.</p>') +
+        '<p style="margin:0 0 11pt;">Thank you for reviewing the bookings accordingly.</p>' +
+        '<p style="margin:0;">Best regards,<br>[Name]</p></div>';
+}
+
+function renderCsvEmailPlainPreview(text) {
+    return '<pre class="mb-0" style="font-family:inherit; white-space:pre-wrap;">' +
+        escapeCsvEmailHtml(text) +
+        "</pre>";
+}
+
+function escapeCsvEmailHtml(value) {
+    return String(value)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+}
+
+async function copyCsvEmailDraft() {
+    if (!csvEmailText || !document.getElementById("csvEmailRowTemplate").value.trim()) {
+        alert("Enter an activity line template before copying the email draft.");
+        return;
+    }
+
+    try {
+        const clipboard = navigator.clipboard;
+        if (clipboard && clipboard.write && typeof ClipboardItem !== "undefined") {
+            const preview = document.getElementById("csvEmailPreview");
+            const html = '<html><body style="font-family:\'Trebuchet MS\',Arial,sans-serif; font-size:11pt;">' +
+                preview.innerHTML +
+                "</body></html>";
+            const item = new ClipboardItem({
+                "text/plain": new Blob([csvEmailText], { type: "text/plain" }),
+                "text/html": new Blob([html], { type: "text/html" })
+            });
+            await clipboard.write([item]);
+            alert("Formatted email draft copied.");
+            return;
+        }
+
+        if (!clipboard) throw new Error("Clipboard API is unavailable");
+        await clipboard.writeText(csvEmailText);
+        alert("Email draft copied as plain text; paragraph formatting may not be preserved.");
+    } catch (error) {
+        console.error(error);
+        alert("Could not copy the email draft. You can select and copy the plain-text version below.");
+    }
 }
